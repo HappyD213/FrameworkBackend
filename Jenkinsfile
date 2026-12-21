@@ -36,7 +36,8 @@ pipeline {
 
         // ============================================================
         // Стадия 1: линтинг (ruff)
-        // Запускается на PR в main и на ветках develop / main
+        // Запускается внутри временного Docker-контейнера с Python,
+        // поэтому НЕ зависит от наличия python3 на агенте Jenkins.
         // ============================================================
         stage('Lint (ruff)') {
             when {
@@ -54,24 +55,26 @@ pipeline {
                 }
             }
             stages {
-                stage('Setup Python') {
-                    steps {
-                        // Вариант с системным python3; при необходимости —
-                        // tool 'python' из Global Tool Configuration:
-                        sh 'python3 --version'
-                    }
-                }
-                stage('Install Ruff') {
-                    steps {
-                        sh 'python3 -m pip install --user ruff'
-                    }
-                }
                 stage('Run Ruff') {
                     steps {
-                        // Код возврата != 0 → стадия падает, PR останется красным
-                        sh 'python3 -m ruff check .'
+                        // ruff ставится и запускается внутри контейнера python.
+                        // Исходники лежат в $WORKSPACE — монтируем их в /app.
+                        // Код возврата != 0 → стадия падает, PR останется красным.
+                        sh '''
+                            docker run --rm \
+                              -v "$WORKSPACE:/app" \
+                              -w /app \
+                              python:3.11-slim \
+                              sh -c "pip install --quiet ruff && ruff check ."
+                        '''
                         // Раскомментировать, если используете ruff format:
-                        // sh 'python3 -m ruff format --check .'
+                        // sh '''
+                        //     docker run --rm \
+                        //       -v "$WORKSPACE:/app" \
+                        //       -w /app \
+                        //       python:3.11-slim \
+                        //       sh -c "pip install --quiet ruff && ruff format --check ."
+                        // '''
                     }
                 }
             }
@@ -151,11 +154,9 @@ pipeline {
         // Стадия 3: Allure-отчёт
         // Аналог job'а allure-report; в Jenkins отчёт проще делать
         // плагином Allure — он сам рисует вкладку Allure в сборке.
-        // Требуется установленный plugin "Allure Commandline".
+        // Требуется установленный plugin "Allure".
         // ============================================================
         stage('Allure Report') {
-            // В Actions отчёт генерился только на push в develop;
-            // здесь — на всех прогонах (можно сузить, как у вас)
             steps {
                 // Запуск тестов уже положил результаты в allure-results/
                 // Плагин Allure соберёт отчёт и покажет его в UI сборки:
