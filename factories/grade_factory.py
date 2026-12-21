@@ -3,13 +3,11 @@ from services.university.models.grade_response import GradeResponse
 from services.university.university_service import UniversityService
 
 
-# Фабрика оценок
 class GradeFactory:
     def __init__(self, university_service_admin: UniversityService):
         self.api = university_service_admin
         self.created_grades = []
 
-    #метод создания оценка
     def create(self, grade_request: GradeRequest) -> GradeResponse:
         grade = self.api.create_grade(grade_request)
         self.created_grades.append(grade)
