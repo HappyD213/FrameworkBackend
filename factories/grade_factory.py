@@ -2,7 +2,7 @@ from services.university.models.grade_request import GradeRequest
 from services.university.models.grade_response import GradeResponse
 from services.university.university_service import UniversityService
 
-
+# Фабрика оценок
 class GradeFactory:
     def __init__(self, university_service_admin: UniversityService):
         self.api = university_service_admin
