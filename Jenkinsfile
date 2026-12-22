@@ -2,9 +2,9 @@
 // API Tests — порт вашего GitHub Actions workflow на Jenkins
 //
 // Триггеры (задача типа Multibranch Pipeline):
-//   - PR из develop в main  (CHANGE_TARGET == 'main')  → lint + тесты
-//   - пуш в develop                                     → lint + тесты
-//   - слияние в main                                    → lint + тесты + Allure-отчёт
+//   - PR из develop в main  (CHANGE_TARGET == 'main')  → lint + тесты + Allure
+//   - пуш в develop                                     → lint + тесты + Allure
+//   - пуш/слияние в main                                → lint + тесты + Allure
 //
 // Секреты (Manage Jenkins → Credentials):
 //   - "postgres-password"  (Secret Text) — только POSTGRES_PASSWORD.
@@ -17,9 +17,18 @@
 pipeline {
     agent any
 
+    options {
+        // Защита от параллельных сборок: общий docker compose
+        // (имя проекта и порты 8000/8001) иначе поедет.
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+        timestamps()
+    }
+
     environment {
-        // ID secret-text credential с паролем БД
-        ENV_CREDENTIALS_ID = 'postgres-password'
+        // Уникальное имя compose-проекта на сборку — страховка на будущее,
+        // если решите снять disableConcurrentBuilds().
+        COMPOSE_PROJECT_NAME = "ci-${env.BRANCH_NAME ?: 'pr'}-${env.BUILD_NUMBER}"
 
         // ---- НЕ-секреты (бывшие vars в GitHub Actions) ----
         // POSTGRES_PASSWORD тут НЕ кладем — он в credentials 'postgres-password'
@@ -48,10 +57,8 @@ pipeline {
                         expression { env.CHANGE_TARGET == 'main' }
                     }
                     // Ветки develop и main:
-                    anyOf {
-                        branch 'develop'
-                        branch 'main'
-                    }
+                    branch 'develop'
+                    branch 'main'
                 }
             }
             stages {
@@ -59,21 +66,27 @@ pipeline {
                     steps {
                         // ruff ставится и запускается внутри контейнера python.
                         // Исходники лежат в $WORKSPACE — монтируем их в /app.
+                        // Версия ruff зафиксирована (как в requirements) —
+                        // новый релиз не должен внезапно красить PR.
+                        // pip-кэш в named volume: та же версия = wheel из кэша,
+                        // сеть не нужна вообще.
                         // Код возврата != 0 → стадия падает, PR останется красным.
                         sh '''
                             docker run --rm \
                               -v "$WORKSPACE:/app" \
+                              -v ruff-pip-cache:/root/.cache/pip \
                               -w /app \
                               python:3.11-slim \
-                              sh -c "pip install --quiet ruff && ruff check ."
+                              sh -c "pip install --quiet ruff==0.17.4 && ruff check ."
                         '''
                         // Раскомментировать, если используете ruff format:
                         // sh '''
                         //     docker run --rm \
                         //       -v "$WORKSPACE:/app" \
+                        //       -v ruff-pip-cache:/root/.cache/pip \
                         //       -w /app \
                         //       python:3.11-slim \
-                        //       sh -c "pip install --quiet ruff && ruff format --check ."
+                        //       sh -c "pip install --quiet ruff==0.17.4 && ruff format --check ."
                         // '''
                     }
                 }
@@ -91,10 +104,8 @@ pipeline {
                         expression { env.CHANGE_ID != null }
                         expression { env.CHANGE_TARGET == 'main' }
                     }
-                    anyOf {
-                        branch 'develop'
-                        branch 'main'
-                    }
+                    branch 'develop'
+                    branch 'main'
                 }
             }
             stages {
@@ -103,7 +114,7 @@ pipeline {
                     steps {
                         // Аналог блока "Create .env file" из GitHub Actions:
                         // не-секреты берём из environment, пароль — из credentials
-                        withCredentials([string(credentialsId: env.ENV_CREDENTIALS_ID,
+                        withCredentials([string(credentialsId: 'postgres-password',
                                         variable: 'POSTGRES_PASSWORD')]) {
                             sh '''
                                 {
@@ -124,9 +135,11 @@ pipeline {
 
                 stage('Build and start services') {
                     steps {
-                        sh 'docker compose up -d --build'
-                        // Ждём, пока сервисы поднимутся:
-                        sh 'sleep 10 && docker compose ps'
+                        // --wait блокируется до готовности контейнеров и падает
+                        // по таймауту, если что-то не поднялось.
+                        // ВАЖНО: требует healthcheck'ов в docker-compose.yml.
+                        sh 'docker compose up -d --build --wait --wait-timeout 120'
+                        sh 'docker compose ps'
                     }
                 }
 
@@ -155,11 +168,21 @@ pipeline {
         // Аналог job'а allure-report; в Jenkins отчёт проще делать
         // плагином Allure — он сам рисует вкладку Allure в сборке.
         // Требуется установленный plugin "Allure".
+        // when тот же, что у тестов: на пропущенных сборках
+        // allure-results не существует и плагин упал бы.
         // ============================================================
         stage('Allure Report') {
+            when {
+                anyOf {
+                    allOf {
+                        expression { env.CHANGE_ID != null }
+                        expression { env.CHANGE_TARGET == 'main' }
+                    }
+                    branch 'develop'
+                    branch 'main'
+                }
+            }
             steps {
-                // Запуск тестов уже положил результаты в allure-results/
-                // Плагин Allure соберёт отчёт и покажет его в UI сборки:
                 allure([
                     includeProperties: false,
                     jdk: '',
@@ -174,11 +197,11 @@ pipeline {
     post {
         always {
             // Гасим контейнеры и чистим рабочую папку (аналог "Stop containers")
-            sh 'docker compose down -v || true'
+            sh 'docker compose down -v --remove-orphans || true'
             cleanWs()
         }
         success {
-            echo '✅ Линт и API-тесты прошли'
+            echo '✅ Сборка завершена успешно'
         }
         failure {
             echo '❌ Пайплайн упал — PR не может быть смержен (красный статус)'
