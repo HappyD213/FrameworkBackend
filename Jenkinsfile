@@ -64,29 +64,28 @@ pipeline {
             stages {
                 stage('Run Ruff') {
                     steps {
-                        // ruff ставится и запускается внутри контейнера python.
-                        // Исходники лежат в $WORKSPACE — монтируем их в /app.
-                        // Версия ruff зафиксирована (как в requirements) —
-                        // новый релиз не должен внезапно красить PR.
-                        // pip-кэш в named volume: та же версия = wheel из кэша,
-                        // сеть не нужна вообще.
+                        // ВАЖНО (dind-схема): демон живёт в контейнере jenkins_docker,
+                        // поэтому -v "$WORKSPACE:/app" НЕ доезжает — путь существует
+                        // только в контейнере jenkins, и демон монтировал бы пустоту.
+                        // Код передаём тар-пайпом через stdin (как это делает
+                        // docker build с контекстом) — работает с удалённым демоном.
+                        // Версия ruff зафиксирована (как в requirements);
+                        // pip-кэш в named volume демона — та же версия = wheel из кэша.
                         // Код возврата != 0 → стадия падает, PR останется красным.
                         sh '''
-                            docker run --rm \
-                              -v "$WORKSPACE:/app" \
+                            tar cf - --exclude=.git . | \
+                            docker run -i --rm \
                               -v ruff-pip-cache:/root/.cache/pip \
-                              -w /app \
                               python:3.11-slim \
-                              sh -c "pip install --quiet ruff==0.17.4 && ruff check ."
+                              sh -c "mkdir -p /app && tar xf - -C /app && pip install --quiet ruff==0.17.4 && cd /app && ruff check ."
                         '''
                         // Раскомментировать, если используете ruff format:
                         // sh '''
-                        //     docker run --rm \
-                        //       -v "$WORKSPACE:/app" \
+                        //     tar cf - --exclude=.git . | \
+                        //     docker run -i --rm \
                         //       -v ruff-pip-cache:/root/.cache/pip \
-                        //       -w /app \
                         //       python:3.11-slim \
-                        //       sh -c "pip install --quiet ruff==0.17.4 && ruff format --check ."
+                        //       sh -c "mkdir -p /app && tar xf - -C /app && pip install --quiet ruff==0.17.4 && cd /app && ruff format --check ."
                         // '''
                     }
                 }
@@ -151,13 +150,25 @@ pipeline {
 
                 stage('Run API tests') {
                     steps {
-                        sh '''
-                            mkdir -p allure-results
-                            docker run --rm \
-                              --network host \
-                              -v "$WORKSPACE/allure-results:/app/allure_results" \
-                              api-tests
-                        '''
+                        // dind: bind-том с результатами не доедет до демона,
+                        // поэтому контейнер без --rm, а результаты забираем
+                        // через docker cp (клиент тянет их из демона в workspace).
+                        // catchError: при падении тестов пайплайн НЕ обрывается,
+                        // чтобы отработала стадия Allure Report, но сборка
+                        // всё равно останется красной (buildResult: FAILURE).
+                        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                            sh '''
+                                docker rm -f api-tests-run >/dev/null 2>&1 || true
+                                set +e
+                                docker run --name api-tests-run --network host api-tests
+                                code=$?
+                                set -e
+                                mkdir -p allure-results
+                                docker cp api-tests-run:/app/allure_results/. allure-results/ || true
+                                docker rm api-tests-run >/dev/null || true
+                                exit $code
+                            '''
+                        }
                     }
                 }
             }
