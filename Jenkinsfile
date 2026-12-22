@@ -72,13 +72,17 @@ pipeline {
                         // Версия ruff зафиксирована (как в requirements);
                         // pip-кэш в named volume демона — та же версия = wheel из кэша.
                         // Код возврата != 0 → стадия падает, PR останется красным.
-                        sh '''
-                            tar cf - --exclude=.git . | \
-                            docker run -i --rm \
-                              -v ruff-pip-cache:/root/.cache/pip \
-                              python:3.11-slim \
-                              sh -c "mkdir -p /app && tar xf - -C /app && pip install --quiet ruff==0.17.4 && cd /app && ruff check ."
-                        '''
+                        // catchError: линт НЕ обрывает пайплайн — тесты и Allure
+                        // отработают, но сборка всё равно будет красной.
+                        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                            sh '''
+                                tar cf - --exclude=.git . | \
+                                docker run -i --rm \
+                                  -v ruff-pip-cache:/root/.cache/pip \
+                                  python:3.11-slim \
+                                  sh -c "mkdir -p /app && tar xf - -C /app && pip install --quiet ruff==0.17.4 && cd /app && ruff check ."
+                            '''
+                        }
                         // Раскомментировать, если используете ruff format:
                         // sh '''
                         //     tar cf - --exclude=.git . | \
@@ -194,13 +198,25 @@ pipeline {
                 }
             }
             steps {
-                allure([
-                    includeProperties: false,
-                    jdk: '',
-                    properties: [],
-                    reportBuildPolicy: 'ALWAYS',
-                    results: [[path: 'allure-results']]
-                ])
+                // Отчёт собирается ВСЕГДА, когда есть allure-results
+                // (тесты могли упасть — catchError выше это допускает).
+                // Если результатов нет вообще (сервисы не поднялись),
+                // аккуратно пропускаем, чтобы не ронять сборку второй раз.
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    script {
+                        if (fileExists('allure-results')) {
+                            allure([
+                                includeProperties: false,
+                                jdk: '',
+                                properties: [],
+                                reportBuildPolicy: 'ALWAYS',
+                                results: [[path: 'allure-results']]
+                            ])
+                        } else {
+                            echo '⚠️ allure-results не найдены — отчёт не собран (сервисы не поднялись или тесты не запускались)'
+                        }
+                    }
+                }
             }
         }
     }
