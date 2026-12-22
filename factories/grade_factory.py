@@ -21,7 +21,7 @@ class GradeFactory:
             self.create(grade_request)
             for grade_request in grades_requests
         ]
-
+# какой то метод
     def cleanup(self):
         for grade in self.created_grades:
             self.api.delete_grade(grade.id)
